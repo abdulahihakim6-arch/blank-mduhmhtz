@@ -1,0 +1,661 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Lightners Live - Working Hold Notes</title>
+    <style>
+        body {
+            background-color: #050505;
+            color: white;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            margin: 0;
+            font-family: 'Courier New', Courier, monospace; 
+            overflow: hidden;
+        }
+        #game-container {
+            position: relative;
+            width: 800px;
+            height: 600px;
+            box-shadow: 0 0 30px #000;
+        }
+        canvas {
+            display: block;
+            background-color: #000;
+            image-rendering: pixelated; 
+        }
+        #youtube-player {
+            position: absolute;
+            top: -9999px;
+            left: -9999px;
+        }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <canvas id="gameCanvas" width="800" height="600"></canvas>
+    <div id="youtube-player"></div>
+</div>
+
+<script>
+    // =========================================
+    // 0. YOUTUBE MUSIC SYSTEM
+    // =========================================
+    var player;
+    var isPlayerReady = false;
+    var isVideoEnded = false;
+
+    var tag = document.createElement('script');
+    tag.src = "https://www.youtube.com/iframe_api";
+    var firstScriptTag = document.getElementsByTagName('script')[0];
+    firstScriptTag.parentNode.insertBefore(tag, firstScriptTag);
+
+    function onYouTubeIframeAPIReady() {
+        player = new YT.Player('youtube-player', {
+            height: '0',
+            width: '0',
+            playerVars: { 'playsinline': 1, 'controls': 0, 'disablekb': 1 },
+            events: {
+                'onReady': onPlayerReady,
+                'onStateChange': onPlayerStateChange
+            }
+        });
+    }
+
+    function onPlayerReady(event) {
+        isPlayerReady = true;
+        player.setVolume(50);
+    }
+
+    function onPlayerStateChange(event) {
+        if (event.data === YT.PlayerState.ENDED) {
+            isVideoEnded = true;
+        }
+    }
+
+    // =========================================
+    // 1. AUDIO SYSTEM (SFX)
+    // =========================================
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    const audioCtx = new AudioContext();
+
+    function playHitSound() {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gain = audioCtx.createGain();
+        osc.type = 'square'; 
+        osc.frequency.setValueAtTime(440, audioCtx.currentTime); 
+        osc.frequency.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.08);
+        gain.gain.setValueAtTime(0.05, audioCtx.currentTime); 
+        gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.08);
+        osc.connect(gain);
+        gain.connect(audioCtx.destination);
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.1);
+    }
+
+    // =========================================
+    // 2. SETUP & DATA
+    // =========================================
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    const WIDTH = 800;
+    const HEIGHT = 600;
+
+    const SONGS = [
+        { title: "The Legend", difficulty: "Easy", composer: "Toby Fox", color: "#44AAFF", speed: 4, style: "slow", videoId: "PibYmujLubI", bpm: 87, offset: 0.2 },
+        { title: "Rude Buster", difficulty: "Hard", composer: "Toby Fox", color: "#FF44CC", speed: 7, style: "stream", videoId: "GPL5Hkl11IQ", bpm: 140, offset: 0.1 }, 
+        { title: "Field of Hopes", difficulty: "Normal", composer: "Toby Fox", color: "#44FF44", speed: 6, style: "balanced", videoId: "9oDZ2vN9XF0", bpm: 125, offset: 0.1 },
+        { title: "Lantern", difficulty: "Hard", composer: "Toby Fox", color: "#FFCC00", speed: 8, style: "trill", videoId: "cUermn1BMSg", bpm: 135, offset: 0.0 },
+        { title: "Chaos King", difficulty: "Expert", composer: "Toby Fox", color: "#FF0000", speed: 9, style: "chaos", videoId: "tPwzoZ-e664", bpm: 147, offset: 0.1 },
+        { title: "THE WORLD REVOLVING", difficulty: "Chaos", composer: "Toby Fox", color: "#FFFF00", speed: 11, style: "chaos", videoId: "Z01Tsgwe2dQ", bpm: 190, offset: 0.2 }
+    ];
+
+    let currentState = 'LOBBY'; 
+    let frameCount = 0; 
+    let menuSelection = 3; 
+    const keys = {};
+
+    const playerObj = { x: 400, y: 450, size: 24, speed: 4, dir: 1 }; 
+    const positionHistory = []; 
+    for(let i=0; i<60; i++) positionHistory.push({x: playerObj.x, y: playerObj.y, dir: 1});
+
+    let gameNotes = []; 
+    let songMap = [];   
+    let mapIndex = 0;   
+    let score = 0;
+    let combo = 0;
+    let maxCombo = 0;
+    let notesHit = 0;   
+    let notesMissed = 0;
+    let currentSong = null;
+    let feedback = { text: "", color: "white", timer: 0 };
+    
+    let noteTravelTime = 0;
+    let globalAudioTime = 0;
+    let pixelsPerSecond = 0; 
+
+    // Collision Map
+    const OBSTACLES = [
+        { x: 0, y: 0, w: 800, h: 260 },
+        { x: 660, y: 260, w: 140, h: 100 },
+        { x: 240, y: 370, w: 80, h: 60 },
+        { x: 480, y: 370, w: 80, h: 60 },
+        { x: 50, y: 200, w: 60, h: 80 }
+    ];
+    const TRIGGER_ZONE = { x: 40, y: 240, w: 100, h: 80 };
+
+    const BOX_W = 200;
+    const BOX_H = 400;
+    const BOX_X = (WIDTH - BOX_W) / 2;
+    const BOX_Y = 50;
+    const HIT_Y = BOX_Y + 350; 
+
+    // =========================================
+    // 3. MAP GENERATOR
+    // =========================================
+    function generateMap(song) {
+        let map = [];
+        let beatsToGen = 600; 
+        let spb = 60 / song.bpm; 
+        let offset = song.offset || 0;
+
+        for (let i = 0; i < beatsToGen; i++) {
+            let beatTime = offset + (i * spb);
+            let phase = Math.floor(i / 16) % 4; 
+
+            const addNote = (time, lane, duration = 0) => {
+                map.push({ time: time, lane: lane, duration: duration });
+            };
+
+            if (song.style === 'stream') {
+                let isHold = Math.random() > 0.8;
+                addNote(beatTime, i % 2, isHold ? spb * 500 : 0);
+                if (i % 8 === 7) addNote(beatTime, (i+1)%2);
+            } 
+            else if (song.style === 'chaos') {
+                if (Math.random() > 0.2) {
+                    let l = Math.random() > 0.5 ? 1 : 0;
+                    addNote(beatTime, l, Math.random() > 0.7 ? spb * 1000 : 0);
+                    if (Math.random() > 0.7) addNote(beatTime + (spb/2), l===0?1:0);
+                }
+            }
+            else if (song.style === 'trill') {
+                if (i % 8 === 0) {
+                     addNote(beatTime, i%2, spb * 2000); 
+                } else {
+                     addNote(beatTime, i%2);
+                }
+            }
+            else {
+                if (phase === 0) addNote(beatTime, (i%2)); 
+                else if (phase === 1) addNote(beatTime, 0, spb * 500);
+                else if (phase === 2) addNote(beatTime, 1);
+                else {
+                     addNote(beatTime, i%2);
+                }
+            }
+        }
+        return map;
+    }
+
+    // =========================================
+    // 4. INPUT HANDLING
+    // =========================================
+    window.addEventListener('keydown', e => {
+        const k = e.key.toLowerCase();
+        if (keys[k]) return; 
+        keys[k] = true;
+
+        if (currentState === 'MENU') {
+            if (e.key === 'ArrowUp') menuSelection = (menuSelection - 1 + SONGS.length) % SONGS.length;
+            if (e.key === 'ArrowDown') menuSelection = (menuSelection + 1) % SONGS.length;
+            if (k === 'x') currentState = 'LOBBY';
+            if (k === 'z') startGame(SONGS[menuSelection]);
+        }
+        else if (currentState === 'LOBBY' && k === ' ') {
+            if (checkInteraction()) {
+                currentState = 'MENU';
+                keys[' '] = false; 
+            }
+        }
+        else if (currentState === 'GAME') {
+            if (k === 'a') checkHit(0);
+            if (k === 'd') checkHit(1);
+            if (k === 'z' || k === 'escape') {
+                if (player && player.stopVideo) player.stopVideo();
+                currentState = 'MENU';
+                currentSong = null;
+            }
+        }
+        else if (currentState === 'RESULTS') {
+            if (k === 'z') {
+                currentState = 'MENU';
+            }
+        }
+    });
+
+    window.addEventListener('keyup', e => {
+        keys[e.key.toLowerCase()] = false;
+        
+        // ** HOLD RELEASE LOGIC **
+        if (currentState === 'GAME') {
+            // Check if we were holding a note in this lane
+            const k = e.key.toLowerCase();
+            let lane = -1;
+            if (k === 'a') lane = 0;
+            if (k === 'd') lane = 1;
+
+            if (lane !== -1) {
+                // Find a note in this lane that is currently being held
+                const heldNote = gameNotes.find(n => n.active && n.lane === lane && n.isBeingHeld);
+                if (heldNote) {
+                    // Released key while holding note.
+                    // This counts as a MISS because the note wasn't finished.
+                    heldNote.isBeingHeld = false;
+                    heldNote.active = false;
+                    combo = 0;
+                    notesMissed++;
+                    feedback = { text: "LET GO!", color: "red", timer: 20 };
+                }
+            }
+        }
+    });
+
+    // =========================================
+    // 5. MAIN LOOP
+    // =========================================
+    function gameLoop() {
+        frameCount++;
+        if (currentState === 'LOBBY') {
+            updateLobby();
+            drawLobby();
+        } else if (currentState === 'MENU') {
+            drawMenu();
+        } else if (currentState === 'GAME') {
+            updateGame();
+            drawGame();
+        } else if (currentState === 'RESULTS') {
+            drawResults();
+        }
+        requestAnimationFrame(gameLoop);
+    }
+
+    // =========================================
+    // 6. LOBBY LOGIC
+    // =========================================
+    function checkInteraction() {
+        return (playerObj.x < TRIGGER_ZONE.x + TRIGGER_ZONE.w &&
+                playerObj.x + playerObj.size > TRIGGER_ZONE.x &&
+                playerObj.y < TRIGGER_ZONE.y + TRIGGER_ZONE.h &&
+                playerObj.y + playerObj.size > TRIGGER_ZONE.y);
+    }
+
+    function updateLobby() {
+        let moving = false;
+        let nextX = playerObj.x;
+        let nextY = playerObj.y;
+
+        if (keys.w) { nextY -= playerObj.speed; moving = true; }
+        if (keys.s) { nextY += playerObj.speed; moving = true; }
+        if (keys.a) { nextX -= playerObj.speed; playerObj.dir = -1; moving = true; }
+        if (keys.d) { nextX += playerObj.speed; playerObj.dir = 1; moving = true; }
+
+        let hit = false;
+        if (nextX < 0 || nextX > WIDTH - playerObj.size) hit = true;
+        if (nextY < 0 || nextY > HEIGHT - playerObj.size) hit = true;
+        OBSTACLES.forEach(obs => {
+            if (nextX < obs.x + obs.w && nextX + playerObj.size > obs.x &&
+                nextY < obs.y + obs.h && nextY + playerObj.size > obs.y) hit = true;
+        });
+
+        if (!hit) {
+            playerObj.x = nextX;
+            playerObj.y = nextY;
+            if (moving) {
+                positionHistory.push({x: playerObj.x, y: playerObj.y, dir: playerObj.dir});
+                if (positionHistory.length > 60) positionHistory.shift();
+            }
+        }
+    }
+
+    function drawLobby() {
+        const C = { floorDark: '#2b1d2b', floorLight: '#3d293d', stageFloor: '#5a3333', stageWall: '#1a111a', curtain: '#c42c2c', barWood: '#4a2e2e', jukebox: '#c76b3d' };
+        
+        ctx.fillStyle = C.floorDark; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+        ctx.fillStyle = C.floorLight; for(let i=280; i<HEIGHT; i+=30) ctx.fillRect(0, i, WIDTH, 2);
+        ctx.fillStyle = C.stageWall; ctx.fillRect(0, 0, WIDTH, 180);
+        ctx.fillStyle = C.stageFloor; ctx.fillRect(0, 180, WIDTH, 80);
+        
+        ctx.fillStyle = "#fcf3a4";
+        for(let i=0; i<6; i++) {
+            let x = 150 + i * 100;
+            ctx.beginPath(); ctx.moveTo(x, 20); ctx.lineTo(x+30, 50); ctx.lineTo(x, 80); ctx.lineTo(x-30, 50); ctx.fill();
+        }
+        
+        ctx.fillStyle = C.curtain;
+        ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(120,0); ctx.lineTo(80, 260); ctx.lineTo(0, 260); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(WIDTH,0); ctx.lineTo(WIDTH-120,0); ctx.lineTo(WIDTH-80, 260); ctx.lineTo(WIDTH, 260); ctx.fill();
+
+        ctx.fillStyle = C.barWood; ctx.fillRect(660, 160, 140, 100);
+        ctx.fillStyle = C.jukebox; ctx.fillRect(50, 200, 60, 80);
+
+        ctx.fillStyle = '#8f563b'; ctx.beginPath(); ctx.ellipse(280, 400, 40, 25, 0, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle = '#fcf3a4'; ctx.fillRect(275, 385, 10, 15);
+        ctx.fillStyle = '#8f563b'; ctx.beginPath(); ctx.ellipse(520, 400, 40, 25, 0, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle = '#fcf3a4'; ctx.fillRect(515, 385, 10, 15);
+
+        let hLen = positionHistory.length;
+        let susiePos = positionHistory[Math.max(0, hLen - 15)] || positionHistory[0];
+        let ralseiPos = positionHistory[Math.max(0, hLen - 30)] || positionHistory[0];
+
+        drawSmallSprite(ralseiPos.x, ralseiPos.y, 'ralsei');
+        drawSmallSprite(susiePos.x, susiePos.y, 'susie');
+        drawSmallSprite(playerObj.x, playerObj.y, 'kris');
+
+        if (checkInteraction()) {
+            ctx.fillStyle = "white"; ctx.font = "20px monospace";
+            ctx.fillText("PRESS SPACE", playerObj.x - 40, playerObj.y - 30);
+        }
+    }
+
+    // =========================================
+    // 7. GAME PLAY & LOGIC (HOLD NOTES IMPLEMENTED)
+    // =========================================
+    function startGame(song) {
+        currentSong = song;
+        songMap = generateMap(song); 
+        mapIndex = 0;
+        isVideoEnded = false; 
+        
+        gameNotes = [];
+        score = 0; combo = 0; maxCombo = 0;
+        notesHit = 0;
+        notesMissed = 0;
+        
+        currentState = 'GAME';
+        feedback = { text: "READY?", color: "white", timer: 60 };
+        
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+
+        pixelsPerSecond = song.speed * 60;
+        noteTravelTime = 450 / pixelsPerSecond;
+
+        if (song.videoId && isPlayerReady) {
+            player.loadVideoById(song.videoId);
+            player.playVideo();
+        }
+    }
+
+    function updateGame() {
+        if (player && player.getCurrentTime) {
+            globalAudioTime = player.getCurrentTime();
+        } else {
+            globalAudioTime += 1/60; 
+        }
+
+        // SPAWN NOTES
+        if (mapIndex < songMap.length) {
+            let nextNote = songMap[mapIndex];
+            if (globalAudioTime >= nextNote.time - noteTravelTime) {
+                let holdLen = 0;
+                if (nextNote.duration > 0) {
+                    holdLen = (nextNote.duration / 1000) * pixelsPerSecond;
+                }
+                gameNotes.push({ 
+                    lane: nextNote.lane, 
+                    y: -50, 
+                    active: true,
+                    holdLength: holdLen,
+                    isBeingHeld: false // New property for hold state
+                });
+                mapIndex++;
+            }
+        } 
+        
+        if ( (gameNotes.length === 0 && mapIndex >= songMap.length) || isVideoEnded ) {
+            if (player && player.stopVideo) player.stopVideo();
+            currentState = 'RESULTS';
+        }
+
+        gameNotes.forEach(note => {
+            if (!note.active) return;
+
+            note.y += currentSong.speed;
+
+            // ** HOLD LOGIC **
+            if (note.isBeingHeld) {
+                // If being held, add TICK score
+                score += 2; 
+
+                // Check if the TAIL has passed the hit zone (HIT_Y = 400)
+                // The tail position is at (note.y - note.holdLength)
+                // If tail is below HIT_Y, the hold is complete!
+                if ((note.y - note.holdLength) >= HIT_Y) {
+                    note.active = false; // Successfully finished note
+                    note.isBeingHeld = false;
+                    score += 500; // Bonus for finishing hold
+                    feedback = { text: "COMPLETE!", color: "#00FF00", timer: 20 };
+                }
+            } else {
+                // Normal Miss Logic (If head passes bottom)
+                // We use HIT_Y + 50 as the "too late" threshold
+                if (note.y > HIT_Y + 50) { 
+                    note.active = false;
+                    combo = 0;
+                    notesMissed++; 
+                    feedback = { text: "MISS", color: "red", timer: 20 };
+                }
+            }
+        });
+        
+        gameNotes = gameNotes.filter(n => (n.y - n.holdLength) < HEIGHT);
+        if (feedback.timer > 0) feedback.timer--;
+    }
+
+    function checkHit(lane) {
+        const hitZone = 350; 
+        // Find closest active note in lane
+        const note = gameNotes.find(n => n.active && n.lane === lane && Math.abs(n.y - hitZone) < 60);
+
+        if (note) {
+            if (note.holdLength > 0) {
+                // IT IS A HOLD NOTE: Start holding
+                note.isBeingHeld = true;
+                playHitSound();
+                score += 100 + (combo * 10);
+                combo++;
+                if (combo > maxCombo) maxCombo = combo;
+                feedback = { text: "HOLD!", color: "#FFFF00", timer: 20 };
+            } else {
+                // NORMAL NOTE: Instant clear
+                note.active = false;
+                score += 100 + (combo * 10);
+                combo++;
+                notesHit++; 
+                if (combo > maxCombo) maxCombo = combo;
+                
+                let diff = Math.abs(note.y - hitZone);
+                if(diff < 15) feedback = { text: "PERFECT!!", color: "#00FFFF", timer: 20 };
+                else if(diff < 40) feedback = { text: "GREAT", color: "#00FF00", timer: 20 };
+                else feedback = { text: "GOOD", color: "yellow", timer: 20 };
+                
+                playHitSound();
+            }
+        }
+    }
+
+    // =========================================
+    // 8. VISUALS
+    // =========================================
+    function drawGame() {
+        ctx.fillStyle = "black"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+        ctx.fillStyle = "#1a1a2e"; ctx.beginPath(); ctx.ellipse(WIDTH/2, 580, 500, 100, 0, 0, Math.PI * 2); ctx.fill();
+        
+        ctx.save();
+        ctx.translate(WIDTH/2, 120); ctx.rotate(-0.05);
+        ctx.font = "bold 60px Verdana"; ctx.textAlign = "center";
+        ctx.lineWidth = 4; ctx.strokeStyle = "#ffd700"; ctx.strokeText("LIGHTNERS", 0, -30);
+        ctx.fillStyle = "#8a2be2"; ctx.fillText("LIGHTNERS", 0, -30);
+        ctx.rotate(0.1);
+        ctx.strokeStyle = "#8a2be2"; ctx.strokeText("LIVE PLUS", 0, 30);
+        ctx.fillStyle = "#ffd700"; ctx.fillText("LIVE PLUS", 0, 30);
+        ctx.restore();
+
+        const bob = Math.sin(globalAudioTime * 10) * 5; 
+        drawBigSprite(400, 350 + bob, 'susie');
+        drawBigSprite(150, 400 + bob, 'kris');
+        drawBigSprite(650, 400 + bob, 'ralsei');
+
+        ctx.fillStyle = "rgba(0, 0, 0, 0.8)"; ctx.fillRect(BOX_X, BOX_Y, BOX_W, BOX_H);
+        ctx.strokeStyle = "#00FFFF"; ctx.lineWidth = 4; ctx.strokeRect(BOX_X, BOX_Y, BOX_W, BOX_H);
+        ctx.beginPath(); ctx.moveTo(BOX_X + BOX_W/2, BOX_Y); ctx.lineTo(BOX_X + BOX_W/2, BOX_Y + BOX_H); ctx.lineWidth = 2; ctx.stroke();
+        
+        ctx.strokeStyle = "#888"; ctx.lineWidth = 4;
+        ctx.strokeRect(BOX_X + 10, HIT_Y, 80, 10);
+        ctx.strokeRect(BOX_X + 110, HIT_Y, 80, 10);
+
+        // Visual feedback for holding keys
+        if (keys['a']) { ctx.fillStyle = "rgba(0,255,255,0.4)"; ctx.fillRect(BOX_X+10, HIT_Y, 80, 10); }
+        if (keys['d']) { ctx.fillStyle = "rgba(0,255,255,0.4)"; ctx.fillRect(BOX_X+110, HIT_Y, 80, 10); }
+
+        gameNotes.forEach(note => {
+            if (note.active) {
+                const laneX = (note.lane === 0) ? BOX_X + 10 : BOX_X + 110;
+                
+                // DRAW HOLD TAIL
+                if (note.holdLength > 0) {
+                    ctx.fillStyle = (note.lane === 0) ? "rgba(0, 255, 255, 0.5)" : "rgba(0, 170, 170, 0.5)";
+                    // The tail draws upwards from the head
+                    ctx.fillRect(laneX + 20, BOX_Y + note.y - note.holdLength, 40, note.holdLength);
+                    
+                    // If being held, draw an extra glow at the receptor
+                    if (note.isBeingHeld) {
+                        ctx.fillStyle = "white";
+                        ctx.fillRect(laneX + 20, HIT_Y - 10, 40, 20); // Spark effect
+                    }
+                }
+
+                // DRAW HEAD
+                ctx.fillStyle = (note.lane === 0) ? "#00FFFF" : "#00AAAA";
+                ctx.fillRect(laneX, BOX_Y + note.y, 80, 15);
+                ctx.fillStyle = "white"; ctx.fillRect(laneX, BOX_Y + note.y, 80, 4);
+            }
+        });
+
+        ctx.font = "bold 30px 'Courier New'"; ctx.textAlign = "left";
+        ctx.fillStyle = "#00FFFF"; ctx.fillText(score, 50, 550);
+        ctx.font = "20px 'Courier New'"; ctx.fillStyle = "#008888"; ctx.fillText("score", 160, 550);
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#008888"; ctx.fillText("Max Combo", 680, 550);
+        ctx.font = "bold 30px 'Courier New'"; ctx.fillStyle = "#00FFFF"; ctx.fillText(combo, 730, 550);
+        
+        ctx.font = "14px monospace"; ctx.textAlign = "center"; ctx.fillStyle = "#555";
+        ctx.fillText("Press Z to Exit", WIDTH/2, 580);
+
+        if (feedback.timer > 0) {
+            ctx.textAlign = "center"; ctx.fillStyle = feedback.color;
+            ctx.font = "bold 40px Verdana"; ctx.fillText(feedback.text, WIDTH/2, 300);
+        }
+    }
+
+    function drawMenu() {
+        ctx.fillStyle = "black"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+        ctx.strokeStyle = "white"; ctx.lineWidth = 4;
+        ctx.beginPath(); ctx.moveTo(350, 50); ctx.lineTo(350, 550); ctx.stroke();
+
+        ctx.font = "20px monospace";
+        SONGS.forEach((song, index) => {
+            if (index === menuSelection) {
+                ctx.fillStyle = "yellow"; ctx.fillText("> " + song.title, 30, 100 + (index * 40));
+            } else {
+                ctx.fillStyle = "gray"; ctx.fillText(song.title, 50, 100 + (index * 40));
+            }
+        });
+        
+        const s = SONGS[menuSelection];
+        ctx.fillStyle = "white"; ctx.textAlign = "center";
+        ctx.font = "bold 28px monospace"; ctx.fillText(s.title, 575, 100);
+        ctx.fillStyle = s.color; ctx.fillRect(475, 150, 200, 200);
+        ctx.fillStyle = "white"; ctx.textAlign = "left"; ctx.font = "18px monospace";
+        ctx.fillText("Composer: " + s.composer, 450, 400);
+        ctx.fillText("Difficulty: " + s.difficulty, 450, 440);
+        ctx.fillText("Style: " + s.style.toUpperCase(), 450, 480); 
+        ctx.fillText("BPM: " + s.bpm, 450, 520); 
+        ctx.fillStyle = "#888"; ctx.textAlign = "center";
+        ctx.fillText("[Z] PLAY    [X] BACK", 400, 580); ctx.textAlign = "left"; 
+    }
+
+    function drawResults() {
+        ctx.fillStyle = "#0a0a0a"; ctx.fillRect(0, 0, WIDTH, HEIGHT);
+        ctx.strokeStyle = "white"; ctx.lineWidth = 4; ctx.strokeRect(100, 100, 600, 400);
+
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#FFFF00"; ctx.font = "bold 50px Verdana";
+        ctx.fillText("SONG COMPLETED", WIDTH/2, 180);
+
+        ctx.fillStyle = "white"; ctx.font = "30px monospace";
+        ctx.fillText("Final Score: " + score, WIDTH/2, 260);
+        ctx.fillStyle = "#00FFFF";
+        ctx.fillText("Notes Hit: " + notesHit, WIDTH/2, 320);
+        ctx.fillStyle = "#FF0000";
+        ctx.fillText("Missed: " + notesMissed, WIDTH/2, 360);
+        ctx.fillStyle = "#888"; ctx.font = "20px monospace";
+        ctx.fillText("Max Combo: " + maxCombo, WIDTH/2, 400);
+
+        ctx.fillStyle = "yellow"; ctx.font = "bold 24px monospace";
+        ctx.fillText("PRESS [Z] TO CONTINUE", WIDTH/2, 470);
+    }
+
+    function drawSmallSprite(x, y, type) {
+        if (type === 'kris') {
+            ctx.fillStyle = "#a1a1a1"; ctx.fillRect(x, y+10, 24, 20);
+            ctx.fillStyle = "#d15892"; ctx.fillRect(x+6, y+12, 12, 18);
+            ctx.fillStyle = "#3399ff"; ctx.fillRect(x+2, y-6, 20, 16);
+            ctx.fillStyle = "#0d1b45"; ctx.fillRect(x, y-6, 24, 10);
+        } else if (type === 'susie') {
+            let sx = x-4; let sy=y-10;
+            ctx.fillStyle = "#302b3b"; ctx.fillRect(sx, sy+15, 32, 20);
+            ctx.fillStyle = "#b57fb5"; ctx.fillRect(sx+4, sy-2, 24, 18);
+            ctx.fillStyle = "#783b61"; ctx.fillRect(sx+2, sy-6, 28, 14);
+        } else if (type === 'ralsei') {
+            let rx = x+2; let ry=y+4;
+            ctx.fillStyle = "#3bb569"; ctx.fillRect(rx, ry+14, 20, 18);
+            ctx.fillStyle = "#ffffff"; ctx.fillRect(rx+2, ry, 16, 14);
+            ctx.fillStyle = "#00ff99"; ctx.fillRect(rx+4, ry+6, 12, 4);
+            ctx.fillStyle = "#ff99cc"; ctx.fillRect(rx+2, ry-4, 4, 6); ctx.fillRect(rx+14, ry-4, 4, 6);
+        }
+    }
+
+    function drawBigSprite(x, y, type) {
+        ctx.save(); ctx.translate(x, y); const s = 3; 
+        if (type === 'kris') {
+            ctx.fillStyle = "#ff00ff"; ctx.fillRect(-10*s, 0, 20*s, 30*s);
+            ctx.fillStyle = "#888"; ctx.fillRect(-8*s, 5*s, 16*s, 20*s);
+            ctx.fillStyle = "#00bfff"; ctx.fillRect(-6*s, -10*s, 12*s, 14*s);
+            ctx.fillStyle = "#00008b"; ctx.fillRect(-8*s, -12*s, 16*s, 10*s);
+            ctx.fillRect(2*s, -6*s, 6*s, 12*s);
+        } else if (type === 'ralsei') {
+            ctx.fillStyle = "#00fa9a"; ctx.fillRect(-10*s, 5*s, 20*s, 25*s);
+            ctx.fillStyle = "white"; ctx.fillRect(-8*s, -10*s, 16*s, 15*s);
+            ctx.fillStyle = "#98fb98"; ctx.fillRect(-6*s, -5*s, 12*s, 4*s);
+            ctx.fillStyle = "#ffb6c1"; ctx.fillRect(-6*s, -14*s, 3*s, 4*s); ctx.fillRect(3*s, -14*s, 3*s, 4*s);
+            ctx.fillStyle = "#ff69b4"; ctx.fillRect(-8*s, 5*s, 16*s, 5*s);
+        } else if (type === 'susie') {
+            ctx.fillStyle = "#555"; ctx.beginPath(); ctx.arc(-15*s, 10*s, 8*s, 0, Math.PI*2); ctx.fill(); 
+            ctx.beginPath(); ctx.arc(15*s, 10*s, 8*s, 0, Math.PI*2); ctx.fill(); 
+            ctx.fillStyle = "white"; ctx.beginPath(); ctx.arc(-15*s, 10*s, 6*s, 0, Math.PI*2); ctx.fill(); 
+            ctx.beginPath(); ctx.arc(15*s, 10*s, 6*s, 0, Math.PI*2); ctx.fill(); 
+            ctx.fillStyle = "#dda0dd"; ctx.fillRect(-8*s, -15*s, 16*s, 16*s);
+            ctx.fillStyle = "#800080"; ctx.fillRect(-10*s, -18*s, 20*s, 12*s);
+        }
+        ctx.restore();
+    }
+
+    gameLoop();
+</script>
+</body>
+</html>
